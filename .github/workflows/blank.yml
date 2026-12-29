@@ -1,0 +1,77 @@
+name: Gerar APK
+on: workflow_dispatch
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      - name: Extrair os zips
+        run: |
+          shopt -s nullglob nocaseglob
+          tmp=$(mktemp -d)
+          for z in *.zip; do echo "Extraindo $z"; unzip -oq "$z" -d "$tmp"; done
+          while true; do
+            z=$(find "$tmp" -type f -iname "*.zip" ! -path "*/src/*" | head -n 1)
+            [ -z "$z" ] && break
+            unzip -oq "$z" -d "$tmp"
+            rm "$z"
+          done
+          find "$tmp" -type d -name "ZalithLauncher2*" -prune | while read -r d; do
+            cp -a "$d"/. .
+            rm -rf "$d"
+          done
+          cp -a "$tmp"/. .
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - name: Instalar cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2
+      - name: Preparar NDK
+        run: |
+          ndk=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)
+          if [ ! -f "$ndk/source.properties" ]; then
+            "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager "ndk;27.0.12077973"
+            ndk=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)
+          fi
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+      - name: Incluir Java 8, 17 e 21
+        run: |
+          achar() {
+            find . -type f -iname "*jre*" ! -path "./ZalithLauncher/*" |
+              grep -iE "/[^/]*jre[-_ .]?$1[-_ .][^/]*$2[^/]*$" | head -n 1
+          }
+          for v in 8 17 21; do
+            destino="ZalithLauncher/src/main/assets/runtimes/jre-$v"
+            mkdir -p "$destino"
+            for par in "universal:universal.tar.xz" "bin[-_ .]?arm64:bin-arm64.tar.xz" "version:version"; do
+              nome="${par##*:}"
+              origem=$(achar "$v" "${par%%:*}")
+              if [ -z "$origem" ]; then
+                echo "::error::Falta o arquivo jre$v-$nome. Arquivos de Java encontrados:"
+                find . -iname "*jre*" -type f
+                exit 1
+              fi
+              cp "$origem" "$destino/$nome"
+            done
+          done
+      - name: Juntar o Java 25
+        run: |
+          f=ZalithLauncher/src/main/assets/runtimes/jre-25/universal.tar.xz
+          cat "$f".parte* > "$f"
+          rm "$f".parte*
+      - name: Compilar
+        run: |
+          chmod +x gradlew
+          ./gradlew ZalithLauncher:assembleDebug -Darch=arm64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk
+          path: ZalithLauncher/build/outputs/apk/debug/*.apk
